@@ -88,6 +88,12 @@ class SoftHierArchBase:
         self.cluster_reg_base        = 0x20000000
         self.cluster_reg_size        = 0x00000200
 
+        # Accelerator registers follow the default 1 MiB local TCDM.
+        self.mxcore_reg_base         = 0x00100000
+        self.mxcore_reg_size         = 0x00000200
+        self.itc_reg_base            = 0x00100200
+        self.itc_reg_size            = 0x00000200
+
         self.instruction_mem_base    = 0x80000000
         self.instruction_mem_size    = 0x00010000
 

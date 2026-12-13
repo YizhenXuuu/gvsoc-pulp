@@ -17,17 +17,18 @@
 
 """SoftHier cluster, io_v2 generation.
 
-Same architecture as the v1 SoftHier cluster (pulp.chips.softhier), built
-from io_v2 models:
+Built from io_v2 models:
 
 - Spatz cores (iss_v2) with the Snitch hardware barrier, their vector
   memory ports wired straight to the TCDM crossbar.
 - TCDM: SpatzTcdmInterco word-interleaved crossbar over memory_v3 banks. The
   narrow masters are the scalar ports of the cores, the vector ports and the
   narrow NoC input; the wide masters are the iDMA (through the cluster wide
-  crossbar) and the wide NoC input.
+  crossbar), the wide NoC input and MXCore.
 - iDMA v3 (xdma offload front-end) on the wide crossbar: accesses to the
   local TCDM loop back to it, the rest leaves on the wide SoC port.
+- MXCore and its interrupt controller on the narrow crossbar, with MXCore
+  completion interrupts delivered to core 0.
 - memory_v3 instruction and stack memories, and the cluster registers with
   the hardware barrier.
 """
@@ -45,6 +46,8 @@ from pulp.snitch.snitch_cluster.spatz.spatz_tcdm_interco import (
     SpatzTcdmInterco, SpatzTcdmIntercoConfig)
 from pulp.cpu.iss.spatz import Spatz
 from pulp.cpu.iss.spatz_config import SpatzConfig
+from pulp.mxcore.mxcore_v2 import MXCore
+from pulp.itc.itc_v1_v2 import Itc_v1_V2
 from ips.pulp.idma_v3.snitch_dma import SnitchDmaV3
 from ips.pulp.idma_v3.snitch_dma_config import SnitchDmaV3Config
 import utils.loader.loader_v2 as loader_v2
@@ -80,6 +83,8 @@ class ClusterArch:
         stack_base,         stack_size,
         zomem_base,         zomem_size,
         reg_base,           reg_size,
+        mxcore_reg_base,    mxcore_reg_size,
+        itc_reg_base,       itc_reg_size,
         idma_outstand_txn,  idma_outstand_burst,
         wide_width,         noc_outstanding,
         auto_fetch=False):
@@ -100,6 +105,10 @@ class ClusterArch:
         self.zomem_size             = zomem_size
         self.reg_base               = reg_base
         self.reg_size               = reg_size
+        self.mxcore_reg_base        = mxcore_reg_base
+        self.mxcore_reg_size        = mxcore_reg_size
+        self.itc_reg_base           = itc_reg_base
+        self.itc_reg_size           = itc_reg_size
         self.idma_outstand_txn      = idma_outstand_txn
         self.idma_outstand_burst    = idma_outstand_burst
         # Width in bytes of the wide plane (iDMA, wide NoC)
@@ -118,9 +127,6 @@ class ClusterArch:
 class ClusterTcdm(gvsoc.systree.Component):
     """TCDM: word-interleaved banks behind the SpatzTcdmInterco crossbar.
 
-    Narrow input i is a single-request TCDM port, the two wide inputs (iDMA,
-    NoC) claim every bank an access spans for one cycle, with priority over
-    the narrow ones.
     """
 
     def __init__(self, parent, name, arch):
@@ -131,7 +137,7 @@ class ClusterTcdm(gvsoc.systree.Component):
             nb_masters=arch.nb_tcdm_masters,
             nb_slaves=nb_banks,
             interleaving_width=int(math.log2(arch.tcdm_bank_width)),
-            nb_wide_masters=2))
+            nb_wide_masters=3))
 
         for i in range(0, nb_banks):
             bank = memory_v3.Memory(self, f'bank_{i}', config=MemoryV3Config(
@@ -140,7 +146,7 @@ class ClusterTcdm(gvsoc.systree.Component):
 
         for i in range(0, arch.nb_tcdm_masters):
             self.bind(self, f'input_{i}', ico, f'input_{i}')
-        for i in range(0, 2):
+        for i in range(0, 3):
             self.bind(self, f'wide_input_{i}', ico, f'wide_input_{i}')
 
     def i_INPUT(self, port: int) -> gvsoc.systree.SlaveItf:
@@ -191,14 +197,17 @@ class ClusterUnit(gvsoc.systree.Component):
         cores = []
         core_demux = []
         for i in range(arch.num_core):
+            # Keep the external IRQ build define in a separate cached ISA.
             cores.append(Spatz(self, f'core_{i}', config=SpatzConfig(
                 isa='rv32imafdv', fetch_enable=arch.auto_fetch, boot_addr=boot_addr,
                 hart_id=i, htif=False, vlsu_v2=True, barrier_csr=True,
-                nb_lanes=arch.spatz_num_lane, lane_width=arch.spatz_lane_width)))
+                irq='external' if i == 0 else 'riscv',
+                nb_lanes=arch.spatz_num_lane, lane_width=arch.spatz_lane_width),
+                variant='_external_irq' if i == 0 else ''))
             core_demux.append(router_v2.Router(self, f'core_demux_{i}', config=RouterConfig(
                 kind=KIND_UNTIMED)))
 
-        # Narrow crossbar: cluster registers and SoC. Like the wide one, each
+        # Narrow crossbar: local registers and SoC. Like the wide one, each
         # master can have as many transactions in flight as the NoC accepts
         # (the router default is one, which would serialise the iDMA bursts).
         narrow_axi = router_v2.Router(self, 'narrow_axi', config=RouterConfig(
@@ -213,6 +222,9 @@ class ClusterUnit(gvsoc.systree.Component):
         # Cluster registers and hardware barrier
         csr = ClusterCSR(self, 'csr', config=ClusterCsrConfig(nb_cores=arch.num_core,
             cluster_id=arch.cluster_id))
+
+        mxcore = MXCore(self, 'mxcore', num_cores=arch.num_core)
+        itc = Itc_v1_V2(self, 'mxcore_itc')
 
         # iDMA, offloaded from the last core: idma_outstand_txn transfers
         # queued in front of the mid-end, idma_outstand_burst bursts in flight
@@ -265,7 +277,19 @@ class ClusterUnit(gvsoc.systree.Component):
         # Narrow crossbar
         narrow_axi.o_MAP(csr.i_INPUT(),
             RouterMapping(base=arch.reg_base, size=arch.reg_size), name='csr')
+        narrow_axi.o_MAP(mxcore.i_INPUT(core=0),
+            RouterMapping(base=arch.mxcore_reg_base, size=arch.mxcore_reg_size,
+                remove_base=True), name='mxcore')
+        narrow_axi.o_MAP(itc.i_INPUT(),
+            RouterMapping(base=arch.itc_reg_base, size=arch.itc_reg_size,
+                remove_base=True), name='mxcore_itc')
         narrow_axi.o_MAP_DEFAULT(self.i_NARROW_SOC(), name='soc')
+
+        # MXCore local TCDM and completion interrupt
+        mxcore.o_TCDM(tcdm.i_WIDE_INPUT(2))
+        mxcore.o_IRQ(itc.i_EVENT(0))
+        itc.o_IRQ_REQ(cores[0].i_IRQ_REQ())
+        cores[0].o_IRQ_ACK(itc.i_IRQ_ACK())
 
         # iDMA
         cores[arch.num_core-1].o_OFFLOAD(idma.i_OFFLOAD())
