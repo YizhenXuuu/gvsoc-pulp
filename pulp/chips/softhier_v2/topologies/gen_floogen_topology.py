@@ -78,6 +78,10 @@ def ni_graph_name(name):
     return f"{name}_ni"
 
 
+def west_hbm_endpoints(arch):
+    return [f"hbm_west_{y}" for y in range(getattr(arch, 'hbm_west_channels', 0))]
+
+
 def generate_ring(arch, out_dir, topology_name):
     """
     Flat ring: N routers in a closed loop, one NI per router.
@@ -359,8 +363,8 @@ def _compute_shortest_path_routing_tables(router_names, ni_names, links, nb_node
 def generate_mesh2d(arch, out_dir, topology_name):
     """
     2D mesh or 2D torus: a dim_x * dim_y router grid,
-    one NI per router, with an optional wraparound link closing each
-    row/column into a ring.
+    one cluster NI per router, with an optional wraparound link closing each
+    row/column into a ring. HBM endpoints attach to the routers on the west edge.
 
         for y in range(dim_y):
             for x in range(dim_x):
@@ -392,6 +396,7 @@ def generate_mesh2d(arch, out_dir, topology_name):
         f"({dim_x} * {dim_y} = {dim_x * dim_y})")
     is_torus = bool(getattr(arch, 'is_torus', False))
     wraparound_latency = arch.wraparound_latency if is_torus else arch.link_latency
+    hbm_endpoints = west_hbm_endpoints(arch)
 
     def r_name(x, y):
         return f"router_{x}_{y}"
@@ -401,6 +406,7 @@ def generate_mesh2d(arch, out_dir, topology_name):
 
     router_names = [r_name(x, y) for y in range(dim_y) for x in range(dim_x)]
     ni_endpoint_names = [ep_name(x, y) for y in range(dim_y) for x in range(dim_x)]
+    ni_endpoint_names.extend(hbm_endpoints)
     ni_names = [ni_graph_name(name) for name in ni_endpoint_names]
 
     # No "degree" set (see generate_hier_ring): edge/corner routers have
@@ -434,6 +440,9 @@ def generate_mesh2d(arch, out_dir, topology_name):
         for x in range(dim_x):
             links.append((ni_graph_name(ep_name(x, y)), r_name(x, y), arch.link_latency))
             connections_yaml.append({"src": ep_name(x, y), "dst": r_name(x, y)})
+    for y, endpoint in enumerate(hbm_endpoints):
+        links.append((ni_graph_name(endpoint), r_name(0, y), arch.link_latency))
+        connections_yaml.append({"src": endpoint, "dst": r_name(0, y)})
 
     floogen_doc = {
         "name": topology_name,

@@ -35,6 +35,7 @@ import os
 import tempfile
 import interco.router_v2 as router_v2
 from interco.router_v2 import RouterConfig, RouterMapping, KIND_BANDWIDTH, KIND_BEAT
+from memory.dramsys import Dramsys
 from vp.clock_domain import Clock_domain
 import gvsoc.systree
 from gvrun.parameter import TargetParameter
@@ -42,7 +43,9 @@ from pulp.chips.softhier_v2.common.cluster_unit import ClusterUnit, ClusterArch,
 from pulp.chips.softhier_v2.common.softhier_ctrl import SoftHierCtrl, SoftHierCtrlConfig
 from pulp.chips.softhier_v2.common.error_detector import ErrorDetector
 from pulp.chips.softhier_v2.softhier_arch_base import TOPOLOGIES, get_arch_overrides, SoftHierAttributes
-from pulp.chips.softhier_v2.topologies.gen_floogen_topology import GENERATORS
+from pulp.chips.softhier_v2.topologies.gen_floogen_topology import (
+    GENERATORS, ni_graph_name, west_hbm_endpoints,
+)
 from gvsoc.signature import IoV2SingleReq
 from pulp.floonoc_v2.floonoc_v2 import FlooNocV2GraphFabric
 from pulp.floonoc_v2.floonoc_v2_floogen import load_floogen
@@ -183,11 +186,14 @@ class SoftHierSystem(gvsoc.systree.Component):
             wide_width=arch.noc_link_width, ni_outstanding_reqs=arch.noc_outstanding,
             router_input_queue_size=16, allow_deadlock=bool(arch.noc_allow_deadlock))
         noc = self.noc
-        cluster_tiles = {_ni_node_name(arch, cluster_id): tile
+        ni_tiles = {_ni_node_name(arch, cluster_id): tile
             for cluster_id, tile in enumerate(tile_list)}
+        hbm_tiles = {ni_graph_name(endpoint): SoftHierTile(self, endpoint)
+            for endpoint in west_hbm_endpoints(arch)}
+        ni_tiles.update(hbm_tiles)
 
         def node_tile(name):
-            tile = cluster_tiles.get(name)
+            tile = ni_tiles.get(name)
             return tile if tile is not None else SoftHierTile(self, name)
 
         with tempfile.TemporaryDirectory() as gen_dir:
@@ -235,7 +241,20 @@ class SoftHierSystem(gvsoc.systree.Component):
             wide_arbiter = router_v2.Router(tile, 'wide_arbiter',
                 config=RouterConfig(kind=KIND_BEAT, width=arch.noc_link_width,
                     max_pending_bursts_per_input=arch.noc_outstanding))
-            wide_arbiter.o_MAP(noc.i_WIDE_INPUT(ni_node_id),
+            wide_ni_input = noc.i_WIDE_INPUT(ni_node_id)
+            tcdm_output = wide_ni_input
+            if hbm_tiles:
+                # The two decoded ranges share one master port into the NI.
+                wide_noc = router_v2.Router(tile, 'wide_noc', config=RouterConfig(
+                    kind=KIND_BEAT, width=arch.noc_link_width, combinational=True,
+                    max_pending_bursts_per_input=arch.noc_outstanding))
+                wide_noc.o_MAP_DEFAULT(wide_ni_input, name='noc')
+                tcdm_output = wide_noc.i_INPUT(0)
+                wide_arbiter.o_MAP(wide_noc.i_INPUT(1),
+                    RouterMapping(base=arch.hbm_start_base,
+                        size=len(hbm_tiles) * arch.hbm_window_size, remove_base=False),
+                    name='hbm')
+            wide_arbiter.o_MAP(tcdm_output,
                 RouterMapping(base=remote_base, size=remote_size, remove_base=False),
                 name='noc')
             wide_arbiter.o_MAP_DEFAULT(gvsoc.systree.SlaveItf(tile, 'wide_soc',
@@ -253,6 +272,23 @@ class SoftHierSystem(gvsoc.systree.Component):
                 remove_offset=tcdm_base - arch.cluster_tcdm_base)
             noc.o_NARROW_BIND(cluster_list[cluster_id].i_NARROW_INPUT(), ni_node_id)
             noc.o_WIDE_BIND(cluster_list[cluster_id].i_WIDE_INPUT(), ni_node_id)
+
+        for y, (ni_name, tile) in enumerate(hbm_tiles.items()):
+            base = arch.hbm_start_base + y * arch.hbm_window_size
+            node_id = id_map[ni_name]
+            noc.add_mapping(tile.name, base=base, size=arch.hbm_window_size, node_id=node_id)
+
+            # Preserve global addresses through the NoC. At the destination,
+            # translate the populated part of the window to channel-local addresses.
+            hbm_router = router_v2.Router(tile, 'hbm_router', config=RouterConfig(
+                kind=KIND_BEAT, width=arch.noc_link_width, combinational=True,
+                max_pending_bursts_per_input=arch.noc_outstanding))
+            dram = Dramsys(tile, 'dram', version=2, dram_type=arch.hbm_type,
+                access_size=arch.hbm_access_size)
+            noc.o_WIDE_BIND(hbm_router.i_INPUT(), node_id)
+            # The beat signature inserts the width adapter to the DRAMSys port.
+            hbm_router.o_MAP(dram.i_INPUT(),
+                RouterMapping(base=base, size=arch.hbm_channel_size, remove_base=True))
 
     def finalize(self):
         # The NoC fabric has no component of its own to run its finalize()

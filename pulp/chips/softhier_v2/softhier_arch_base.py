@@ -129,8 +129,23 @@ class SoftHierArch2DMesh(SoftHierArchBase):
         self.idma_outstand_txn       = 128
         self.idma_outstand_burst     = 256
         self.noc_outstanding         = 64
+
+        # SoftHier SDK sparse_dma layout: one independent HBM channel per row.
+        self.hbm_west_channels      = overrides.get('num_cluster_y', self.num_cluster_y)
+        self.hbm_start_base         = 0xc0000000
+        self.hbm_window_size        = 0xc0000000
+        self.hbm_type               = "HBM2E-3600.json"
+        # The reference 16 Gb HBM2E channel uses four 64-bit transfers per access.
+        # Dramsys v2 validates the declared access size against add_dram's memspec.
+        self.hbm_channel_size       = 0x80000000
+        self.hbm_access_size        = 32
         for k, v in overrides.items():
             setattr(self, k, v)
+
+        if not 0 <= self.hbm_west_channels <= self.num_cluster_y:
+            raise ValueError('2D mesh supports at most one west HBM channel per row')
+        if self.hbm_west_channels and not 0 < self.hbm_channel_size <= self.hbm_window_size:
+            raise ValueError('Each HBM window must contain its channel capacity')
 
 
 class SoftHierArchTorus(SoftHierArchBase):

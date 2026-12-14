@@ -8,7 +8,7 @@ class Platform(SoftHierPlatform):
 
 class Target(SoftHierTargetBase):
     # Every component is configured from the compiled platform tree
-    json_config = False
+    json_config = True
 
     model = Platform
     name = "2d_mesh"
