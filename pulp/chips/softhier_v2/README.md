@@ -132,6 +132,42 @@ Ways to change a topology's parameters:
   the `TOPOLOGIES` registry. The platform keeps the registry values, so the
   file must not change what the platform depends on.
 
+### West HBM channels on the 2D mesh
+
+The default 4 × 4 mesh has four west HBM channels. **When resizing the mesh,
+set `hbm_west_channels` manually** in [`SoftHierArch2DMesh`](softhier_arch_base.py)
+or through `PARAMS`. The count stays at 4 unless you change it.
+
+For one channel per row, set `hbm_west_channels` equal to `num_cluster_y`.
+You can use fewer channels or set the count to `0` to disable HBM.
+The count cannot exceed `num_cluster_y`. For a 2 × 2 mesh with two channels,
+use the same parameters for hardware, software and simulation.
+
+```bash
+make sh2-hw sh2-sw sh2-run TOPOLOGY=2d_mesh PARAMS=num_cluster=4,num_cluster_x=2,num_cluster_y=2,hbm_west_channels=2
+```
+
+## MXCore
+
+Each cluster has one MXCore. The defaults are `mxcore_vs=32`, `mxcore_npe=32`,
+`mxcore_reuse=64` and `mxcore_tcdm_bw=512`. The first three accept powers of
+two from 1 to 1024. The last is the width of one local TCDM transfer in bits.
+It must be a power of two from 32 to 4096 and span a whole number of banks
+within the cluster. The default transfer spans 16 shared 4-byte banks.
+`noc_link_width` controls the NoC independently and is measured in bytes.
+
+Pass the same settings to all three make targets to keep hardware and software in sync.
+
+```bash
+make sh2-hw sh2-sw sh2-run PARAMS=mxcore_vs=1,mxcore_npe=1,mxcore_reuse=1,mxcore_tcdm_bw=512
+```
+
+Use `ARCH_MXCORE_REG_BASE` (default `0x00100000`) and `ARCH_ITC_REG_BASE`
+(default `0x00100400`) from the generated headers. The configuration read
+windows at offsets `0x020`, `0x120` and `0x220` select the current write
+bank, bank 0 and bank 1 respectively. Write the job through the current
+window. Completion reaches core 0 through ITC event 0.
+
 ## PulpOS
 
 Both SoftHier generations can run PulpOS applications (`pulpos/core`,

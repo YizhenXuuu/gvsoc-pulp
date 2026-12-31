@@ -84,6 +84,8 @@ class ClusterArch:
         zomem_base,         zomem_size,
         reg_base,           reg_size,
         mxcore_reg_base,    mxcore_reg_size,
+        mxcore_vs,          mxcore_npe,
+        mxcore_reuse,       mxcore_tcdm_bw,
         itc_reg_base,       itc_reg_size,
         idma_outstand_txn,  idma_outstand_burst,
         wide_width,         noc_outstanding,
@@ -107,6 +109,10 @@ class ClusterArch:
         self.reg_size               = reg_size
         self.mxcore_reg_base        = mxcore_reg_base
         self.mxcore_reg_size        = mxcore_reg_size
+        self.mxcore_vs              = mxcore_vs
+        self.mxcore_npe             = mxcore_npe
+        self.mxcore_reuse           = mxcore_reuse
+        self.mxcore_tcdm_bw         = mxcore_tcdm_bw
         self.itc_reg_base           = itc_reg_base
         self.itc_reg_size           = itc_reg_size
         self.idma_outstand_txn      = idma_outstand_txn
@@ -125,8 +131,9 @@ class ClusterArch:
 
 
 class ClusterTcdm(gvsoc.systree.Component):
-    """TCDM: word-interleaved banks behind the SpatzTcdmInterco crossbar.
+    """Word-interleaved TCDM banks behind the SpatzTcdmInterco crossbar.
 
+    The iDMA, NoC and MXCore have separate inputs and share one wide access per cycle.
     """
 
     def __init__(self, parent, name, arch):
@@ -223,7 +230,13 @@ class ClusterUnit(gvsoc.systree.Component):
         csr = ClusterCSR(self, 'csr', config=ClusterCsrConfig(nb_cores=arch.num_core,
             cluster_id=arch.cluster_id))
 
-        mxcore = MXCore(self, 'mxcore', num_cores=arch.num_core)
+        # A transfer spans mxcore_tcdm_bw bits across the shared TCDM banks.
+        mxcore_banks, remainder = divmod(arch.mxcore_tcdm_bw, 8 * arch.tcdm_bank_width)
+        if remainder or not 1 <= mxcore_banks <= arch.tcdm_bank_nb:
+            raise ValueError('MXCore transfers must span whole banks and fit in the cluster TCDM')
+        mxcore = MXCore(self, 'mxcore', num_cores=arch.num_core,
+                        vector_size=arch.mxcore_vs, npe=arch.mxcore_npe, reuse=arch.mxcore_reuse,
+                        tcdm_bank_width=arch.tcdm_bank_width, tcdm_bank_number=mxcore_banks)
         itc = Itc_v1_V2(self, 'mxcore_itc')
 
         # iDMA, offloaded from the last core: idma_outstand_txn transfers
@@ -277,6 +290,7 @@ class ClusterUnit(gvsoc.systree.Component):
         # Narrow crossbar
         narrow_axi.o_MAP(csr.i_INPUT(),
             RouterMapping(base=arch.reg_base, size=arch.reg_size), name='csr')
+        # All MXCore jobs share one MMIO port and report completion to core 0.
         narrow_axi.o_MAP(mxcore.i_INPUT(core=0),
             RouterMapping(base=arch.mxcore_reg_base, size=arch.mxcore_reg_size,
                 remove_base=True), name='mxcore')

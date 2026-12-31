@@ -88,11 +88,18 @@ class SoftHierArchBase:
         self.cluster_reg_base        = 0x20000000
         self.cluster_reg_size        = 0x00000200
 
-        # Accelerator registers follow the default 1 MiB local TCDM.
+        # The current context and the two explicit read windows start at
+        # offsets 0x000, 0x100 and 0x200 within the MXCore MMIO region.
         self.mxcore_reg_base         = 0x00100000
-        self.mxcore_reg_size         = 0x00000200
-        self.itc_reg_base            = 0x00100200
+        self.mxcore_reg_size         = 0x00000400
+        self.itc_reg_base            = 0x00100400
         self.itc_reg_size            = 0x00000200
+
+        self.mxcore_vs               = 32
+        self.mxcore_npe              = 32
+        self.mxcore_reuse            = 64
+        # Bits per MXCore transfer, matching the RTL TCDM_BW parameter.
+        self.mxcore_tcdm_bw          = 512
 
         self.instruction_mem_base    = 0x80000000
         self.instruction_mem_size    = 0x00010000
@@ -130,8 +137,8 @@ class SoftHierArch2DMesh(SoftHierArchBase):
         self.idma_outstand_burst     = 256
         self.noc_outstanding         = 64
 
-        # SoftHier SDK sparse_dma layout: one independent HBM channel per row.
-        self.hbm_west_channels      = overrides.get('num_cluster_y', self.num_cluster_y)
+        # Set this manually to num_cluster_y for one west HBM channel per row.
+        self.hbm_west_channels      = 4
         self.hbm_start_base         = 0xc0000000
         self.hbm_window_size        = 0xc0000000
         self.hbm_type               = "HBM2E-3600.json"
@@ -143,7 +150,8 @@ class SoftHierArch2DMesh(SoftHierArchBase):
             setattr(self, k, v)
 
         if not 0 <= self.hbm_west_channels <= self.num_cluster_y:
-            raise ValueError('2D mesh supports at most one west HBM channel per row')
+            raise ValueError(f'Set hbm_west_channels between 0 and num_cluster_y '
+                             f'({self.num_cluster_y}) for this 2D mesh')
         if self.hbm_west_channels and not 0 < self.hbm_channel_size <= self.hbm_window_size:
             raise ValueError('Each HBM window must contain its channel capacity')
 

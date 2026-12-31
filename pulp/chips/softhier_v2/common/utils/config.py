@@ -56,19 +56,16 @@ for line in source.splitlines():
         attr_value = match.group(2)
         attributes[attr_name] = attr_value
 
-# Individual --param overrides, applied on top of the topology's defaults
-# (or on top of the --arch-file's values, if that mode was used).
-overrides = {}
+# Apply --param values directly to the header definitions.
 for item in args.param:
-    key, _, value = item.partition('=')
-    overrides[key] = value
-
-# Apply --param overrides. An override's value is inserted verbatim as
-# source text, so numeric/hex overrides need no quoting on the command
-# line (e.g. --param num_cluster=48); string-valued fields would need
-# their own quotes supplied by the caller (e.g. --param topology='"Foo"').
-for attr_name, attr_value in overrides.items():
-    attributes[attr_name] = attr_value
+    key, sep, value = item.partition('=')
+    if not key or not sep or not value:
+        parser.error(f'Expected --param KEY=VALUE, got {item!r}')
+    if not args.arch_file and key not in attributes:
+        parser.error(f'Unknown {args.topology} parameter {key!r}')
+    if not args.arch_file and key in ('topology', 'hbm_type') and not value.startswith('"'):
+        value = f'"{value}"'
+    attributes[key] = value
 
 # Write the output C header file
 with open(C_header_file, 'w') as file:
@@ -90,7 +87,7 @@ with open(S_header_file, 'w') as file:
     file.write('#define SOFTHIERARCH_H\n\n')
 
     for attr_name, attr_value in attributes.items():
-        if attr_name == 'topology':
+        if attr_name in ('topology', 'hbm_type'):
             continue
         # Convert attribute name to uppercase and prefix with 'ARCH_'
         define_name = f'ARCH_{attr_name.upper()}'
