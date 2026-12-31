@@ -8,14 +8,13 @@ class MXCore(gvsoc.systree.Component):
     """MXCore controller, input buffers, compute engine and result buffers.
 
     Single jobs with existing RTL geometries keep their lane/FIFO timing. Other
-    supported geometries automatically repack byte streams; their timing is
-    exploratory.
+    supported geometries use byte repacking with exploratory timing.
 
     Two MMIO configuration banks queue jobs while the engine is busy. A bank
-    becomes available at compute acknowledgement; the older output retains its
+    becomes available at compute acknowledgement. The older output retains its
     own destination and event owner while the next compatible job computes.
     Input tail padding is discarded at context changes. Switching the byte
-    adapter waits for the older output; multi-job timing is not RTL-calibrated.
+    adapter waits for the older output. Multi-job timing is not RTL-calibrated.
 
     Parameters
     ----------
@@ -25,22 +24,23 @@ class MXCore(gvsoc.systree.Component):
         Instance name within the parent.
     vector_size: int
         Hardware byte lanes (VS): VS FP8 pairs or 2*VS packed FP4 pairs.
-        Powers of two in [2,1024]. FP4 packs two elements per byte.
+        Powers of two in [1,1024]. FP4 packs two elements per byte.
     npe: int
-        Number of dot products issued in parallel, a power of two in [2,1024].
+        Number of dot products issued in parallel, a power of two in [1,1024].
         NPE<32 quantizes a zero-padded block and emits only valid elements.
     reuse: int
-        Rows sharing B inputs and partial sums, a power of two in [2,1024].
+        Rows sharing B inputs and partial sums, a power of two in [1,1024].
     num_pipe_regs: int
-        Must be four, matching the fixed pipeline in fpnew_mxdotp_multi_opt.
+        Four, matching the fixed pipeline in fpnew_mxdotp_multi_opt.
     tcdm_bank_width: int
         Width of one TCDM bank in bytes.
     tcdm_bank_number: int
         Number of banks in a wide TCDM transfer.
     num_cores: int
-        Number of core event destinations (the RTL default is nine).
+        Number of cores supported for job submission and completion events.
     preload_threshold: int
-        Complete FP32 rows required before computing; defaults to reuse/2.
+        Number of complete FP32 C rows required before starting computation.
+        Defaults to reuse / 2, matching the RTL PreloadThreshold.
     input_block_bytes: int
         Input bytes sharing one E8M0 scale, a power of two in [2,1024].
         Defaults to the RTL's 32 bytes. Output quantization groups are independent.
@@ -71,8 +71,8 @@ class MXCore(gvsoc.systree.Component):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f'MXCore {key} must be an integer')
 
-        for key, low, high in [('vector_size', 2, 1024), ('npe', 2, 1024),
-                               ('reuse', 2, 1024), ('input_block_bytes', 2, 1024),
+        for key, low, high in [('vector_size', 1, 1024), ('npe', 1, 1024),
+                               ('reuse', 1, 1024), ('input_block_bytes', 2, 1024),
                                ('tcdm_bank_width', 1, 512),
                                ('tcdm_bank_number', 1, 512)]:
             value = properties[key]
@@ -105,11 +105,11 @@ class MXCore(gvsoc.systree.Component):
         return gvsoc.systree.SlaveItf(self, 'input', signature='io')
 
     def o_IRQ(self, itf: gvsoc.systree.SlaveItf):
-        """Bind the aggregate completion pulse, as in LightRedmule."""
+        """Bind the aggregate completion pulse."""
         self.itf_bind('done_irq', itf, signature='wire<bool>')
 
     def o_EVENT(self, itf: gvsoc.systree.SlaveItf, core: int=0, event: int=0):
-        """Bind an RTL event: 0 is compute completion; 1 is output completion."""
+        """Bind a per-core completion event: 0 is compute completion; 1 is output completion."""
         if not 0 <= core < self.get_property('num_cores') or not 0 <= event < 2:
             raise ValueError('invalid MXCore core/event index')
         self.itf_bind('event_{}_{}'.format(core, event), itf, signature='wire<bool>')

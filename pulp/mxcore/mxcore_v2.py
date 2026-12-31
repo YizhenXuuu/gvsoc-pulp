@@ -6,7 +6,16 @@ DEFAULT_INPUT_BLOCK_BYTES = 32
 
 
 class MXCore(gvsoc.systree.Component):
-    """io_v2 variant of :class:`pulp.mxcore.mxcore.MXCore`.
+    """MXCore controller, input buffers, compute engine and result buffers.
+
+    Single jobs with existing RTL geometries keep their lane/FIFO timing. Other
+    supported geometries use byte repacking with exploratory timing.
+
+    Two MMIO configuration banks queue jobs while the engine is busy. A bank
+    becomes available at compute acknowledgement. The older output retains its
+    own destination and event owner while the next compatible job computes.
+    Input tail padding is discarded at context changes. Switching the byte
+    adapter waits for the older output. Multi-job timing is not RTL-calibrated.
 
     Parameters
     ----------
@@ -16,11 +25,12 @@ class MXCore(gvsoc.systree.Component):
         Instance name within the parent.
     vector_size: int
         Hardware byte lanes (VS): VS FP8 pairs or 2*VS packed FP4 pairs.
-        Powers of two in [2,1024]. FP4 packs two elements per byte.
+        Powers of two in [1,1024]. FP4 packs two elements per byte.
     npe: int
-        Number of dot products issued in parallel, a power of two in [2,1024].
+        Number of dot products issued in parallel, a power of two in [1,1024].
+        NPE<32 quantizes a zero-padded block and emits only valid elements.
     reuse: int
-        Rows sharing B inputs and partial sums, a power of two in [2,1024].
+        Rows sharing B inputs and partial sums, a power of two in [1,1024].
     num_pipe_regs: int
         Four, matching the fixed pipeline in fpnew_mxdotp_multi_opt.
     tcdm_bank_width: int
@@ -31,10 +41,10 @@ class MXCore(gvsoc.systree.Component):
         Number of cores supported for job submission and completion events.
     preload_threshold: int
         Number of complete FP32 C rows required before starting computation.
-        Defaults to reuse / 2; applies only when preload is enabled, matching RTL PreloadThreshold.
+        Defaults to reuse / 2, matching the RTL PreloadThreshold.
     input_block_bytes: int
-        Number of packed A/B data bytes sharing one E8M0 scale.
-        defaults to 32, matching RTL. Does not change the output quantization block size.
+        Input bytes sharing one E8M0 scale, a power of two in [2,1024].
+        Defaults to the RTL's 32 bytes. Output quantization groups are independent.
     """
 
     def __init__(self, parent: gvsoc.systree.Component, name: str,
@@ -62,8 +72,8 @@ class MXCore(gvsoc.systree.Component):
             if isinstance(value, bool) or not isinstance(value, int):
                 raise ValueError(f'MXCore {key} must be an integer')
 
-        for key, low, high in [('vector_size', 2, 1024), ('npe', 2, 1024),
-                               ('reuse', 2, 1024), ('input_block_bytes', 2, 1024),
+        for key, low, high in [('vector_size', 1, 1024), ('npe', 1, 1024),
+                               ('reuse', 1, 1024), ('input_block_bytes', 2, 1024),
                                ('tcdm_bank_width', 1, 512),
                                ('tcdm_bank_number', 1, 512)]:
             value = properties[key]
