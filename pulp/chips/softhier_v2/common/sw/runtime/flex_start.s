@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 .include "softhier_arch.inc"
+.globl ARCH_CLUSTER_TCDM_BASE, ARCH_CLUSTER_TCDM_SIZE
 
 .section .init
 _start:
